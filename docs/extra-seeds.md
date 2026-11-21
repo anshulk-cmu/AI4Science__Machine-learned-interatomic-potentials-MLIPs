@@ -28,3 +28,11 @@ About 600 GPU-hours per seed, about 2,400 for the four seeds.
 ## Before the numbers are used
 
 Run the same checks as for seed 0: `DONE` file, data check, size-consistency check, full test list with composition cluster SEs (`scripts/cluster_se.py`), and add the seeds to the statistics only for a complete variant.
+
+## Evaluating a seed other than 0 (added 2026-11-21)
+
+`slurm/eval_rows.sh` and `slurm/size_consistency_final.sh` read the seed 0 folders by default. For another seed pass `SEED=<n>` and
+`RUNS_DIR=/data/user_data/anshulk/mlip/runs_seeds` in `--export` and use a new evaluation tag, for example `TAG=testfull_s1`
+(the size-consistency script then writes `eval/sizecons_s<n>`). `DRY_RUN=1` prints the checkpoint and the output file and stops.
+`python scripts/cluster_se.py tables ... --out-dir results/seed1 --skip-reference-check` writes the composition tables for the shards of another seed
+without touching the seed 0 tables. `tests/test_seed_scripts.py` checks these paths.

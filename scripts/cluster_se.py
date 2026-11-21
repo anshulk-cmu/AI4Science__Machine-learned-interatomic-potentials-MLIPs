@@ -132,9 +132,12 @@ def tables(a):
     full = [r for r in out if r["subset"] == "all"]
     # the row SEs must reproduce the committed tables
     old = {(d["a"], d["b"]): d["result"] for d in map(json.loads, PAIRED.read_text(encoding="utf-8").splitlines())}
-    gap = max(abs(r["energy_se_row"] / 1e3 - old[r["a"], r["b"]]["energy_diff_se"]) +
-              abs(r["force_se_row"] / 1e3 - old[r["a"], r["b"]]["force_diff_se"]) for r in full if r["b"])
-    print(f"largest gap to final_test_paired_full.jsonl row SEs: {gap:.2e} eV")
+    if a.skip_reference_check:                    # other seeds: the committed seed 0 table is not their reference
+        print("row SE check against final_test_paired_full.jsonl skipped")
+    else:
+        gap = max(abs(r["energy_se_row"] / 1e3 - old[r["a"], r["b"]]["energy_diff_se"]) +
+                  abs(r["force_se_row"] / 1e3 - old[r["a"], r["b"]]["force_diff_se"]) for r in full if r["b"])
+        print(f"largest gap to final_test_paired_full.jsonl row SEs: {gap:.2e} eV")
     out_dir = Path(a.out_dir)
     write(out_dir / "final_test_cluster_se.csv", [r for r in full if not r["b"]])
     write(out_dir / "final_test_paired_cluster.csv", [r for r in full if r["b"]])
@@ -159,7 +162,9 @@ def main():
     p.add_argument("--dir", type=Path, required=True, help="the 32 per-row shard CSVs of the full test list")
     p.add_argument("--out-dir", type=Path, default=ROOT / "results")
     p.add_argument("--draws", type=int, default=1000, help="cluster bootstrap resamples (0: skip)")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0, help="seed of the bootstrap resampling, not the training seed")
+    p.add_argument("--skip-reference-check", action="store_true",
+                   help="do not compare the row SEs with the seed 0 table; use for the shards of another training seed, with --out-dir")
     p.set_defaults(fn=tables)
     a = ap.parse_args()
     a.fn(a)
