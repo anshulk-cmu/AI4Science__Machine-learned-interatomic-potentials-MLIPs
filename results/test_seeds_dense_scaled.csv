@@ -1,0 +1,11 @@
+variant,seed,eval_split,n_structures,energy_mae_meV_per_atom,energy_se_row_meV,force_mae_meV_per_A,force_se_row_meV
+dense,0,test_full,399276,5.6111,0.0807,28.6534,0.0736
+dense,1,test_full,399276,5.7051,0.0752,28.7942,0.0737
+dense,2,test_full,399276,5.5689,0.0814,28.4362,0.073
+dense,3,test_full,399276,5.5955,0.0805,28.5793,0.0732
+dense,4,test_full,399276,5.5916,0.0724,28.4833,0.0733
+dense_scaled,0,test_full,399276,5.3219,0.0706,27.9154,0.0728
+dense_scaled,1,test_full,399276,5.5605,0.0777,27.7657,0.0724
+dense_scaled,2,test_full,399276,5.3986,0.0751,27.4963,0.0719
+dense_scaled,3,test_full,399276,5.4356,0.0778,27.6855,0.0721
+dense_scaled,4,test_full,399276,5.5552,0.0786,27.9397,0.0729
