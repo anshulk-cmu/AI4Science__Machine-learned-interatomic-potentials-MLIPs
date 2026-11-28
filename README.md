@@ -65,6 +65,14 @@ All 14 pairs, the row SEs and the size bins: `docs/final-evaluation.md`, `result
 - **Measured.** Along training, Global's gap is -9.8 meV at step 0 and +0.42 eV at step 10,000; from step 40,000 on it lies between 1.3 eV and 188 eV in size, and it changes sign 6 times over the run. Local-6 stays at 4e-6 meV or less at all 52 saved checkpoints ([`docs/size-consistency-long-runs.md`](docs/size-consistency-long-runs.md)).
 - Details of the runs, the failures on Babel and the exact launch commands: [`docs/babel.md`](docs/babel.md).
 
+## Second seed and interaction energies (28 November 2026)
+
+- **Measured.** All 8 variants now have two training seeds. Test force MAE in meV per angstrom, seed 0 and seed 1: Element 26.07 and 26.06, Local-6 27.19 and 26.97, Global 27.18 and 27.07, Dense 28.65 and 28.79. The Local-6 and Global difference lies inside the 0.5 meV per angstrom equivalence margin; Element is lowest and Dense highest in both seeds.
+- **Measured.** The size of Global's error on the slabs is not stable across seeds (mean over 21 geometries: -63.7 eV and -808.8 eV); it is nonzero and flat in distance in both. Models without a whole-structure input are additive to the float64 floor.
+- **Measured.** S66x8 dimers moved 12.5 angstrom apart: zero for models without a whole-structure input; Global up to 9.9 and 25.4 meV in the two seeds.
+- Details: [`docs/seed1-results.md`](docs/seed1-results.md), `results/seed1/`, `results/s66x8_s0.md`, `results/s66x8_s1.md`.
+- In training: `local3` (routing radius 3 angstrom) and `element_local` (router reads the own element and the 6 angstrom average), seed 0. No results yet.
+
 ## Results at the midterm
 
 All trained results use 3 seeds, 50,000 steps, the same fixed training and validation lists, and the same backbone (about 6 million
