@@ -295,7 +295,7 @@ def checkpoint_list(a):
         found = sorted(Path(a.runs_dir).glob(f"long_{v}_s{a.seed}_400000/train/*/checkpoints/final/inference_ckpt.pt"))
         if len(found) != 1:
             raise SystemExit(f"expected one final checkpoint for {v} seed {a.seed}, found {found}")
-        out.append((v, str(found[0])))
+        out.append((v, found[0].as_posix()))
     return out
 
 
