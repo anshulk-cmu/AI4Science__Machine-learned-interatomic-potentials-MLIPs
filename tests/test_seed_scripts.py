@@ -75,6 +75,18 @@ class SeedScriptsTest(unittest.TestCase):
         self.assertIn("eval/sizecons/local3.txt", out)
         self.assertIn("eval/sizecons/element_local.txt", out)
 
+    def test_final_timing_job_times_all_8_checkpoints_of_the_seed(self):
+        for seed, extra in ((0, {}), (1, dict(SEED="1", RUNS_DIR=f"{self.root}/runs_seeds"))):
+            r = run_script("inference_timing_final.sh", SHARED=self.root, **extra)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = r.stdout.replace("\\", "/").splitlines()
+            ckpts = [lines[i + 1] for i, x in enumerate(lines) if x == "--ckpt"]
+            self.assertEqual([c.split(":")[0] for c in ckpts], list(VARIANTS))
+            self.assertTrue(all(c.split(":")[1] == str(seed) and f"long_{c.split(':')[0]}_s{seed}_400000/" in c for c in ckpts))
+            self.assertIn(f"eval/timing_final_s{seed}_manual/inference_timing_final.csv", lines[-1])
+        r = run_script("inference_timing_final.sh", SHARED=self.root, SEED="2")
+        self.assertNotEqual(r.returncode, 0)
+
     def test_cluster_se_has_the_skip_flag(self):
         r = subprocess.run([sys.executable, str(ROOT / "scripts" / "cluster_se.py"), "tables", "--help"],
                            capture_output=True, text=True, timeout=60)

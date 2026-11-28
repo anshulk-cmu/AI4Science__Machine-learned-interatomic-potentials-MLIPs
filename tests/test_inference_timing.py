@@ -86,5 +86,69 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(glob[0] - glob[1], bank * 7 // 8)
 
 
+class MergeTests(unittest.TestCase):
+    def test_element_merged_once_per_router_output_matches_per_edge_mixing(self):
+        from ase.build import molecule
+        from training.local_moe import LocalMOLE, merge_element_experts
+
+        model = build("element", 0, "variant.backbone.checkpoint_chunk_size=7")       # several activation chunks
+        structures = [generic(molecule(m)) for m in ("CH3OH", "H2O", "CH3CN")]
+        data = batch_of(*structures)
+        want = model(data.clone())
+        merge_element_experts(model)
+        self.assertTrue(all(m.merge_equal_rows for m in model.modules() if isinstance(m, LocalMOLE)))
+        got = model(data.clone())
+        for head, prop in (("omol_energy", "energy"), ("omol_forces", "forces")):
+            torch.testing.assert_close(got[head][prop], want[head][prop], rtol=0, atol=1e-10)
+        with it.forces_off(model.backbone), torch.no_grad():
+            energy = model(data.clone())["omol_energy"]["energy"]
+        torch.testing.assert_close(energy, want["omol_energy"]["energy"].detach(), rtol=0, atol=1e-10)
+
+    def test_merging_per_element_is_refused_where_the_router_reads_positions(self):
+        from training.local_moe import merge_element_experts
+
+        for variant in ("local6", "local3", "element_local", "local_global", "global", "dense"):
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                merge_element_experts(build(variant))
+
+    def test_merge_kind_and_one_composition(self):
+        from ase.build import molecule
+
+        kinds = {v: it.merge_kind(build(v).backbone) for v in ("dense", "global", "global_frozen", "element", "local6", "local3")}
+        self.assertEqual(kinds, {"dense": None, "global": "global", "global_frozen": None, "element": "element",
+                                 "local6": None, "local3": None})
+        backbone = build("global").backbone
+        water, methane = generic(molecule("H2O")), generic(molecule("CH4"))
+        self.assertTrue(it.one_composition(backbone, [batch_of(water)]))
+        self.assertTrue(it.one_composition(backbone, [batch_of(water, water)]))
+        self.assertFalse(it.one_composition(backbone, [batch_of(water, methane)]))
+        self.assertFalse(it.one_composition(backbone, [batch_of(water), batch_of(water)]))
+
+    def test_global_merged_by_fairchem_matches_on_one_composition(self):
+        from ase.build import molecule
+
+        previous = torch.get_default_dtype()
+        # fairchem builds the merged backbone and its constant buffers in the default dtype, so build both in float64
+        torch.set_default_dtype(torch.float64)
+        try:
+            model = build("global")
+            data = batch_of(generic(molecule("CH3OH")))
+            want = model(data.clone())
+            model.backbone = model.backbone.merge_MOLE_model(data.clone())
+        finally:
+            torch.set_default_dtype(previous)
+        self.assertEqual(type(model.backbone).__name__, "eSCNMDBackbone")
+        got = model(data.clone())
+        for head, prop in (("omol_energy", "energy"), ("omol_forces", "forces")):
+            torch.testing.assert_close(got[head][prop], want[head][prop], rtol=0, atol=1e-10)
+        # the head still holds the regress_config of the replaced backbone, so the switch must reach both
+        with it.forces_off(model), torch.no_grad():
+            energy = model(data.clone())
+        self.assertNotIn("omol_forces", energy)
+        torch.testing.assert_close(energy["omol_energy"]["energy"], want["omol_energy"]["energy"].detach(), rtol=0, atol=1e-10)
+        with it.forces_off(model.backbone), torch.no_grad(), self.assertRaises(RuntimeError):
+            model(data.clone())             # the backbone alone: the head still asks for forces of a position without grad
+
+
 if __name__ == "__main__":
     unittest.main()

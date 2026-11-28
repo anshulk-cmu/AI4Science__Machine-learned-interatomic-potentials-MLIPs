@@ -24,10 +24,24 @@ from local_routing import RoutingNeighbors, local_composition
 class LocalMOLE(MOLE):
     """MOLE with the same parameters, mixing the expert outputs per edge instead of merging per structure."""
 
+    merge_equal_rows = False      # inference option, set only by merge_element_experts
+
     def _mix(self, x, alpha):
         flat = x.reshape(x.shape[0], -1, x.shape[-1])
         mixed = torch.einsum("emi,koi->emko", flat, self.weights)
         y = torch.einsum("emko,ek->emo", mixed, alpha.to(mixed.dtype))
+        return y.reshape(*x.shape[:-1], self.out_features)
+
+    def _mix_merged(self, x, alpha):
+        """One merged matrix sum_k alpha_k W_k per distinct coefficient row, applied to the edges of that row."""
+        _, inverse = torch.unique(alpha.detach(), dim=0, return_inverse=True)
+        order = torch.argsort(inverse)
+        counts = torch.bincount(inverse).tolist()
+        first = order[torch.cumsum(torch.tensor([0] + counts[:-1], device=order.device), 0)]
+        weights = torch.einsum("uk,koi->uoi", alpha[first].to(self.weights.dtype), self.weights).to(x.dtype)
+        flat = x.reshape(x.shape[0], -1, x.shape[-1])
+        parts = torch.split(flat[order], counts)
+        y = torch.cat([p @ w.T for p, w in zip(parts, weights)])[torch.argsort(order)]
         return y.reshape(*x.shape[:-1], self.out_features)
 
     def forward(self, x):
@@ -36,12 +50,26 @@ class LocalMOLE(MOLE):
         alpha = g.edge_coefficients[g.ac_start_idx : g.ac_start_idx + x.shape[0]]
         if alpha.shape[0] != x.shape[0]:
             raise ValueError("edge coefficients do not cover this chunk of edges")
+        mix = self._mix_merged if self.merge_equal_rows else self._mix
         if torch.is_grad_enabled() and (x.requires_grad or alpha.requires_grad):
             # the [edges, K, out] tensor is K times the output, so recompute it in the backward pass
-            y = torch.utils.checkpoint.checkpoint(self._mix, x, alpha, use_reentrant=False)
+            y = torch.utils.checkpoint.checkpoint(mix, x, alpha, use_reentrant=False)
         else:
-            y = self._mix(x, alpha)
+            y = mix(x, alpha)
         return y if self.bias is None else y + self.bias
+
+
+def merge_element_experts(model):
+    """Inference only: mix the experts once per distinct router output (per element and structure context) instead of
+    once per edge. Exact only for routing radius 0, where the router output does not depend on positions, so two
+    edges with equal coefficients also have equal derivatives; refused for any other radius."""
+    backbone = model.backbone
+    if not isinstance(backbone, eSCNMDLocalMoeBackbone) or backbone.routing_radius != 0:
+        raise ValueError("merging per element needs a local-routing backbone with routing radius 0 (Element)")
+    for module in model.modules():
+        if isinstance(module, LocalMOLE):
+            module.merge_equal_rows = True
+    return model
 
 
 @registry.register_model("escnmd_local_moe_backbone")

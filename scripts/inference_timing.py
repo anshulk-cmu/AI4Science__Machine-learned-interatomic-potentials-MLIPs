@@ -1,4 +1,5 @@
-"""Inference timing of the final pilot checkpoints (Dense, Global, Local-6) on one GPU.
+"""Inference timing of trained checkpoints on one GPU: the final pilot checkpoints (Dense, Global, Local-6) by default,
+or any list of checkpoints with --ckpt (the 8 final long-run checkpoints: slurm/inference_timing_final.sh).
 
 For each checkpoint and each fixed input, three things are timed, each with warm-up calls first and
 torch.cuda.synchronize() around every timed call:
@@ -9,7 +10,13 @@ The batch is on the GPU before the clock starts; the host-to-device copy and the
 Inputs: one packed batch per size bin (the structures of the validation list whose atom count is closest to
 the target, as many as fit in max_atoms) and the first validation batches in row order (the validation batching).
 
+--merge adds a second pass with the experts merged before the forward pass, checked against the unmerged energies and
+forces: Element mixes the experts once per distinct router output (training.local_moe.merge_element_experts), Global
+uses fairchem's merge_mole, which holds for one composition only, so it is timed only on the conditions whose batch
+holds one composition (bin340). The rows carry merged=True.
+
   run:   python scripts/inference_timing.py run --out results/inference_timing_v100.csv
+  final: python scripts/inference_timing.py run --out OUT.csv --ckpt dense:0:PATH --ckpt global:0:PATH ... --merge
   plot:  python scripts/inference_timing.py plot results/inference_timing_v100.csv [more CSVs]
 """
 import argparse
@@ -30,7 +37,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED = "/ocean/projects/che260063p/shared"
 VARIANTS = ("dense", "global", "local6")
 MODES = ("graph", "energy", "energy_forces")
-NAMES = {"dense": "Dense", "global": "Global", "local6": "Local-6"}
+NAMES = {"dense": "Dense", "dense_scaled": "Scaled Dense", "global_frozen": "Frozen", "global": "Global", "element": "Element",
+         "local3": "Local-3", "local6": "Local-6", "element_local": "Element+Local", "local_global": "Local+Global",
+         "local12": "Local-12"}
 
 
 # ---------- pure helpers (tested in tests/test_inference_timing.py) ----------
@@ -92,20 +101,24 @@ def param_counts(model):
 
 
 @contextmanager
-def forces_off(backbone):
-    """Energy only: the backbone and the head share one regress_config, so this drops the autograd forces."""
-    cfg = backbone.regress_config
-    old = cfg.forces
-    cfg.forces = False
+def forces_off(module):
+    """Energy only: switch off the autograd forces in every regress_config under module (a backbone, or the whole
+    model). The head keeps the regress_config of the backbone it was built with, which merge_mole replaces."""
+    configs = list({id(m.regress_config): m.regress_config for m in module.modules()
+                    if getattr(m, "regress_config", None) is not None}.values())
+    old = [cfg.forces for cfg in configs]
+    for cfg in configs:
+        cfg.forces = False
     try:
         yield
     finally:
-        cfg.forces = old
+        for cfg, value in zip(configs, old):
+            cfg.forces = value
 
 
 # ---------- model and data ----------
 
-def load_unit(path):
+def load_unit(path, merge_mole=False):
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))            # the Local-6 checkpoint names classes in training/ and local_routing/
     import torch
@@ -113,8 +126,28 @@ def load_unit(path):
     from fairchem.core.units.mlip_unit.api.inference import InferenceSettings
     # the router-check settings: float32, Euler-angle Wigner as in the checkpoint, general backend, no stress task
     settings = InferenceSettings(base_precision_dtype=torch.float32, use_quaternion_wigner=None, execution_mode="general",
-                                 auto_add_default_untrained_tasks=False)
+                                 auto_add_default_untrained_tasks=False, merge_mole=merge_mole)
     return pretrained_mlip.load_predict_unit(str(path), inference_settings=settings, device="cuda"), settings
+
+
+def merge_kind(backbone):
+    """'element', 'global' or None: what --merge does for this backbone."""
+    if getattr(backbone, "routing_radius", None) == 0 and hasattr(backbone, "_routing_inputs"):
+        return "element"
+    return "global" if type(backbone).__name__ == "eSCNMDMoeBackbone" else None
+
+
+def one_composition(backbone, batches):
+    """True if fairchem's merge_mole can serve these batches: one batch of one reduced composition, charge, spin and task."""
+    if len(batches) != 1:
+        return False
+    data = batches[0].clone()
+    data["atomic_numbers"] = data["atomic_numbers"].long()
+    try:
+        backbone._assert_all_mole_info_consistent(data)
+    except AssertionError:
+        return False
+    return True
 
 
 def to_batch(db, rows):
@@ -170,12 +203,16 @@ def environment():
 
 # ---------- run ----------
 
-def measure(unit, settings, conds, warmup, repeats):
+def measure(unit, settings, conds, warmup, repeats, reference=None):
+    """Rows of timings, and {condition: (energies, forces)} of the energy_forces path. With reference (the outputs of
+    the unmerged model), every condition must give the same energies and forces within 1e-4."""
     import torch
-    model, backbone = unit.model, unit.model.module.backbone
+    model = unit.model
     dtype = settings.base_precision_dtype
     sync = torch.cuda.synchronize
-    unit.predict(conds["val"][0], undo_element_references=False)          # lazy init: dtype, device, inference prep
+    # lazy init: dtype, device, inference prep (and the merge of merge_mole, on this batch)
+    unit.predict(conds["val"][0] if "val" in conds else next(iter(conds.values()))[0], undo_element_references=False)
+    backbone = unit.model.module.backbone         # merge_mole replaces the backbone during the first predict
 
     def on_gpu(batch):
         d = batch.to(unit.device)
@@ -190,14 +227,14 @@ def measure(unit, settings, conds, warmup, repeats):
                 backbone._generate_graph(x)
 
     def energy(xs):
-        with forces_off(backbone), torch.no_grad():
+        with forces_off(model.module), torch.no_grad():
             return [model(x)["omol_energy"]["energy"] for x in xs]
 
     def energy_forces(xs):
         return [(o["omol_energy"]["energy"].detach(), o["omol_forces"]["forces"].detach()) for o in map(model, xs)]
 
     calls = dict(graph=graph, energy=energy, energy_forces=energy_forces)
-    rows = []
+    rows, outputs = [], {}
     for cond, batches in conds.items():
         dev = [on_gpu(b) for b in batches]
 
@@ -211,6 +248,10 @@ def measure(unit, settings, conds, warmup, repeats):
         # self-check: the energy-only path computes the same energy, and the forces exist and are finite
         assert torch.allclose(e_only, torch.cat([e for e, _ in e_f]), rtol=1e-4, atol=1e-4), (e_only, e_f)
         assert all(torch.isfinite(f).all() and f.shape[1] == 3 for _, f in e_f)
+        outputs[cond] = (torch.cat([e for e, _ in e_f]), torch.cat([f for _, f in e_f]))
+        if reference is not None:
+            for got, want in zip(outputs[cond], reference[cond]):
+                assert torch.allclose(got, want, rtol=1e-4, atol=1e-4), (cond, float((got - want).abs().max()))
         n_atoms = sum(int(b.natoms.sum()) for b in batches)
         n_struct = sum(len(b.natoms) for b in batches)
         for mode in MODES:
@@ -228,7 +269,7 @@ def measure(unit, settings, conds, warmup, repeats):
                              peak_mem_gib=peak / 2**30, base_mem_gib=base / 2**30))
             print(f"  {cond:7s} {mode:13s} {n_atoms:5d} atoms {edges:7d} edges: {med * 1e3:8.2f} ms per batch "
                   f"(IQR {q1 * 1e3:.2f} to {q3 * 1e3:.2f}), {aps[0]:9.0f} atoms/s, peak {peak / 2**30:.2f} GiB", flush=True)
-    return rows
+    return rows, outputs
 
 
 def graph_inputs(xs):
@@ -263,7 +304,24 @@ def run(a):
                    dtype=str(settings.base_precision_dtype).replace("torch.", ""), execution_mode=settings.execution_mode,
                    compile=settings.compile, candidate_rows=n_rows, checkpoint=str(path))
         print(f"{variant} s{seed}: {path} ({total:,} parameters, {active:,} active)", flush=True)
-        out += [{**tag, **r, **env} for r in measure(unit, settings, conds, a.warmup, a.repeats)]
+        rows, reference = measure(unit, settings, conds, a.warmup, a.repeats)
+        out += [{**tag, "merged": False, **r, **env} for r in rows]
+        kind = merge_kind(bb) if a.merge else None
+        if kind == "element":
+            from training.local_moe import merge_element_experts
+            print(f"{variant} s{seed}: experts merged once per distinct router output", flush=True)
+            merge_element_experts(unit.model.module)
+            rows, _ = measure(unit, settings, conds, a.warmup, a.repeats, reference)
+            out += [{**tag, "merged": True, **r, **env} for r in rows]
+        elif kind == "global":
+            for cond in [c for c, bs in conds.items() if one_composition(bb, bs)]:
+                del unit
+                gc.collect()
+                torch.cuda.empty_cache()
+                print(f"{variant} s{seed}: experts merged by merge_mole for {cond}", flush=True)
+                unit, settings = load_unit(path, merge_mole=True)
+                rows, _ = measure(unit, settings, {cond: conds[cond]}, a.warmup, a.repeats, {cond: reference[cond]})
+                out += [{**tag, "merged": True, **r, **env} for r in rows]
         print(f"{variant} s{seed} done in {time.time() - t:.0f} s", flush=True)
         del unit, bb
         gc.collect()
@@ -325,7 +383,8 @@ def plot(a):
     colors = {"dense": "#4C72B0", "global": "#C44E52", "local6": "#55A868"}
     fig, axes = plt.subplots(len(frames), 2, figsize=(13, 4.3 * len(frames)), squeeze=False)
     for (ax1, ax2), df in zip(axes, frames):
-        df = df[df.seed == df.seed.min()]
+        df = labelled(df)
+        df = df[(df.seed == df.seed.min()) & (df.label == df.variant)]      # the figure shows the unmerged models
         conds = list(dict.fromkeys(df.condition))
         labels = [f"{c}\n{round(df[df.condition == c].atoms_per_batch.iloc[0])} atoms" for c in conds]
         x = np.arange(len(conds))
@@ -355,36 +414,53 @@ def plot(a):
         tables(df)
 
 
+def labelled(df):
+    """One label per row: the variant, with the suffix _merged for the rows of --merge (older CSVs have no merged column)."""
+    merged = df["merged"].astype(bool) if "merged" in df else np.zeros(len(df), bool)
+    return df.assign(label=np.where(merged, df.variant + "_merged", df.variant))
+
+
+def name(label):
+    return NAMES[label.removesuffix("_merged")] + (" merged" if label.endswith("_merged") else "")
+
+
 def tables(df):
-    """Markdown tables for docs/inference-timing.md: seed 0, Local-6 / Global ratios, seed spread."""
+    """Markdown tables for docs/inference-timing.md: seed 0 for every model in the CSV, ratios to Global and Dense, seed
+    spread. A model without a row for a condition (merged Global outside bin340) shows a dash."""
     print(f"\n### {df.gpu.iloc[0]} (driver {df.driver.iloc[0]}, host {df.host.iloc[0]}, job {df.slurm_job.iloc[0]})\n")
+    df = labelled(df)
     s0 = df[df.seed == df.seed.min()]
-    print("| Condition | Atoms | Edges | Mode | " + " | ".join(f"{NAMES[v]} ms (IQR)" for v in VARIANTS)
-          + " | " + " | ".join(f"{NAMES[v]} atoms/s" for v in VARIANTS) + " | " + " | ".join(f"{NAMES[v]} GiB" for v in VARIANTS) + " |")
-    print("|" + "---|" * 13)
+    labels = [lab for v in NAMES for lab in (v, v + "_merged") if lab in set(s0.label)]
+    print("| Condition | Atoms | Edges | Mode | " + " | ".join(f"{name(v)} ms (IQR)" for v in labels)
+          + " | " + " | ".join(f"{name(v)} atoms/s" for v in labels) + " | " + " | ".join(f"{name(v)} GiB" for v in labels) + " |")
+    print("|" + "---|" * (4 + 3 * len(labels)))
     for (cond, mode), g in s0.groupby(["condition", "mode"], sort=False):
-        g = g.set_index("variant")
-        ms = [f"{g.loc[v].sec_per_batch_median * 1e3:.1f} ({g.loc[v].sec_per_batch_q1 * 1e3:.1f} to {g.loc[v].sec_per_batch_q3 * 1e3:.1f})" for v in VARIANTS]
-        aps = [f"{g.loc[v].atoms_per_s_median:,.0f}" for v in VARIANTS]
-        mem = [f"{g.loc[v].peak_mem_gib:.2f}" for v in VARIANTS]
+        g = g.set_index("label")
+        have = [v in g.index for v in labels]
+        ms = [f"{g.loc[v].sec_per_batch_median * 1e3:.1f} ({g.loc[v].sec_per_batch_q1 * 1e3:.1f} to {g.loc[v].sec_per_batch_q3 * 1e3:.1f})"
+              if h else "-" for v, h in zip(labels, have)]
+        aps = [f"{g.loc[v].atoms_per_s_median:,.0f}" if h else "-" for v, h in zip(labels, have)]
+        mem = [f"{g.loc[v].peak_mem_gib:.2f}" if h else "-" for v, h in zip(labels, have)]
         r = g.iloc[0]
         print(f"| {cond} | {r.atoms_per_batch:.0f} | {r.edges / r.batches:.0f} | {mode} | " + " | ".join(ms + aps + mem) + " |")
-    print("\nRatios of the median time per batch, seed 0:\n")
-    print("| Condition | Mode | Local-6 / Global | Global / Dense | Local-6 / Dense | Local-6 / Global peak memory |")
-    print("|---|---|---:|---:|---:|---:|")
-    for (cond, mode), g in s0.groupby(["condition", "mode"], sort=False):
-        t, m = g.set_index("variant").sec_per_batch_median, g.set_index("variant").peak_mem_gib
-        print(f"| {cond} | {mode} | {t.local6 / t['global']:.2f} | {t['global'] / t.dense:.2f} | {t.local6 / t.dense:.2f} | "
-              f"{m.local6 / m['global']:.2f} |")
+    for base in ("global", "dense"):
+        if base not in labels:
+            continue
+        print(f"\nRatios of the median time per batch to {name(base)}, seed 0:\n")
+        print("| Condition | Mode | " + " | ".join(name(v) for v in labels) + " |")
+        print("|---|---|" + "---:|" * len(labels))
+        for (cond, mode), g in s0.groupby(["condition", "mode"], sort=False):
+            t = g.set_index("label").sec_per_batch_median
+            print(f"| {cond} | {mode} | " + " | ".join(f"{t[v] / t[base]:.2f}" if v in t else "-" for v in labels) + " |")
     if df.seed.nunique() > 1:
         print("\nSeed spread of the median time per batch (ms), min to max over seeds:\n")
-        print("| Condition | Mode | " + " | ".join(NAMES[v] for v in VARIANTS) + " |")
-        print("|---|---|---|---|---|")
+        print("| Condition | Mode | " + " | ".join(name(v) for v in labels) + " |")
+        print("|---|---|" + "---|" * len(labels))
         for (cond, mode), g in df.groupby(["condition", "mode"], sort=False):
             cells = []
-            for v in VARIANTS:
-                s = g[g.variant == v].sec_per_batch_median * 1e3
-                cells.append(f"{s.min():.1f} to {s.max():.1f} (n={len(s)})")
+            for v in labels:
+                s = g[g.label == v].sec_per_batch_median * 1e3
+                cells.append(f"{s.min():.1f} to {s.max():.1f} (n={len(s)})" if len(s) else "-")
             print(f"| {cond} | {mode} | " + " | ".join(cells) + " |")
 
 
@@ -404,6 +480,7 @@ def main():
     p.add_argument("--max-atoms", type=int, default=450)
     p.add_argument("--warmup", type=int, default=5)
     p.add_argument("--repeats", type=int, default=25)
+    p.add_argument("--merge", action="store_true", help="also time Element and Global with merged experts (see above)")
     p.set_defaults(fn=run)
     p = sub.add_parser("profile")
     p.add_argument("--ckpt", required=True)
