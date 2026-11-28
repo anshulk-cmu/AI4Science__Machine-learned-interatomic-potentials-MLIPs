@@ -3,6 +3,8 @@
 #   sbatch --job-name=mlip_eval_sizecons --output=/data/user_data/anshulk/mlip/logs/mlip_eval_sizecons_%j.out slurm/size_consistency_final.sh
 # Seed 0 is the default. For another seed: sbatch --export=ALL,SEED=<n>,RUNS_DIR=/data/user_data/anshulk/mlip/runs_seeds ... (the output
 # folder becomes eval/sizecons_s<n>). DRY_RUN=1 prints the checkpoint and output of every variant and stops.
+# VARIANTS (space-separated; with sbatch, put it in the environment, since --export splits on commas only) replaces
+# the 8 default variants, for example VARIANTS="local3 element_local".
 #SBATCH --account=bapoczos
 #SBATCH --partition=preempt
 #SBATCH --qos=preempt_qos
@@ -20,9 +22,10 @@ trap 'echo "signal at $(date)"; exit 0' USR1 TERM
 SHARED=${SHARED:-/data/user_data/anshulk/mlip}
 RUNS_DIR=${RUNS_DIR:-$SHARED/runs}
 SEED=${SEED:-0}
+VARIANTS=${VARIANTS:-dense dense_scaled global_frozen global element local6 local_global local12}
 OUT=$SHARED/eval/sizecons$([ "$SEED" = 0 ] || echo "_s$SEED")
 if [ -n "${DRY_RUN:-}" ]; then
-  for v in dense dense_scaled global_frozen global element local6 local_global local12; do
+  for v in $VARIANTS; do
     echo "$v $(ls $RUNS_DIR/long_${v}_s${SEED}_400000/train/*/checkpoints/final/inference_ckpt.pt) -> $OUT/$v.txt"
   done
   exit 0
@@ -30,7 +33,7 @@ fi
 mkdir -p $OUT
 cd $SHARED/code-babel/AI4Science-MLIPs/audit
 echo "$(date) $(hostname) $(nvidia-smi --query-gpu=name --format=csv,noheader) $(git rev-parse --short HEAD)"
-for v in dense dense_scaled global_frozen global element local6 local_global local12; do
+for v in $VARIANTS; do
   [ -s $OUT/$v.txt ] && grep -q "run 20 " $OUT/$v.txt && continue      # done before a requeue
   ckpt=$(ls $RUNS_DIR/long_${v}_s${SEED}_400000/train/*/checkpoints/final/inference_ckpt.pt)
   /home/anshulk/mlipEnv/bin/python check_checkpoint.py "$ckpt" --runs 20 --gaps 8 10 15 25 50 100 > $OUT/$v.txt.part 2> $OUT/$v.err &

@@ -9,11 +9,11 @@
 # the same job id (long_run.sh exits 0 on the stop signal and resumes from the last complete checkpoint).
 # The GPU is any type with a memory feature that meets the guard of long_run.sh: VRAM_40GB or larger for dense, dense_scaled,
 # global, global_frozen; VRAM_80GB or larger for element (relax with LONG_FEAT) and for local12 on one GPU; VRAM_48GB or larger
-# for local6, local_global, and for every variant with LONG_RANKS=2. --dry-run prints the plan and runs sbatch --test-only for
-# the first segment; it submits nothing.
+# for local6, local_global, local3, element_local, and for every variant with LONG_RANKS=2. --dry-run prints the plan and runs
+# sbatch --test-only for the first segment; it submits nothing.
 # Required environment: LONG_SHARED (the project folder, for example /data/user_data/anshulk/mlip), LONG_PY (the python of the
 # environment). Optional: LONG_FEAT (the --constraint feature list), LONG_EXCLUDE (nodes to avoid), LONG_RANKS=2 (two GPUs of one
-# node, DDP, for local6, element, local_global, local12; docs/ddp.md), LONG_REPO (the code copy the jobs run),
+# node, DDP, for local6, element, local_global, local12, local3, element_local; docs/ddp.md), LONG_REPO (the code copy the jobs run),
 # LONG_RUNS_DIR (where the run folder goes), LONG_TRAIN_LIST,
 # LONG_VAL_LIST, LONG_VAL_SPLIT (the data of slurm/long_run.sh; unset, it uses split_train_70 and split_val_monitor_5k of train_4M).
 umask 002                      # the run folder and chains.txt stay group-writable for the team
@@ -21,12 +21,12 @@ set -uo pipefail
 usage() { echo "usage: submit_chain.sh VARIANT --steps N --seed S --segments K --hours H --eval-every E --ckpt-every C [--dry-run]"; exit 2; }
 VARIANT=${1:-}
 RANKS=${LONG_RANKS:-1}
-case "$RANKS" in 1) ;; 2) [[ $VARIANT =~ ^(local6|element|local_global|local12)$ ]] || usage ;; *) usage ;; esac
+case "$RANKS" in 1) ;; 2) [[ $VARIANT =~ ^(local6|element|local_global|local12|local3|element_local)$ ]] || usage ;; *) usage ;; esac
 # smallest card of each feature class against the guard of long_run.sh (31,000 / 44,000 / 79,000 MiB, 40,000 per GPU with 2 ranks)
 case "$VARIANT:$RANKS" in
     dense:1|dense_scaled:1|global:1|global_frozen:1) FEAT='VRAM_40GB|VRAM_48GB|VRAM_80GB|VRAM_96GB|VRAM_141GB' ;;
     element:1|local12:1) FEAT='VRAM_80GB|VRAM_96GB|VRAM_141GB' ;;
-    local6:1|local_global:1|*:2) FEAT='VRAM_48GB|VRAM_80GB|VRAM_96GB|VRAM_141GB' ;;
+    local6:1|local_global:1|local3:1|element_local:1|*:2) FEAT='VRAM_48GB|VRAM_80GB|VRAM_96GB|VRAM_141GB' ;;
     *) usage ;;
 esac
 FEAT=${LONG_FEAT:-$FEAT}

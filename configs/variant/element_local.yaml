@@ -1,0 +1,7 @@
+# Route on [own element embedding, 6 A local composition, charge/spin/task context]; all other settings from Local-6.
+defaults:
+  - local6
+  - _self_
+
+backbone:
+  model: training.local_global_moe.eSCNMDElementLocalMoeBackbone

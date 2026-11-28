@@ -63,6 +63,18 @@ class SeedScriptsTest(unittest.TestCase):
         self.assertEqual(out.count("runs_seeds/long_"), len(VARIANTS))
         self.assertIn("eval/sizecons_s1/dense.txt", out)
 
+    def test_size_consistency_variant_list_replaces_the_default(self):
+        for v in ("local3", "element_local"):
+            d = Path(self.root) / "runs" / f"long_{v}_s0_400000" / "train" / "x" / "checkpoints" / "final"
+            d.mkdir(parents=True)
+            (d / "inference_ckpt.pt").write_bytes(b"x")
+        r = run_script("size_consistency_final.sh", SHARED=self.root, VARIANTS="local3 element_local")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout.replace("\\", "/")
+        self.assertEqual(out.count("/runs/long_"), 2)
+        self.assertIn("eval/sizecons/local3.txt", out)
+        self.assertIn("eval/sizecons/element_local.txt", out)
+
     def test_cluster_se_has_the_skip_flag(self):
         r = subprocess.run([sys.executable, str(ROOT / "scripts" / "cluster_se.py"), "tables", "--help"],
                            capture_output=True, text=True, timeout=60)

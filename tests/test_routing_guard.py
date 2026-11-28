@@ -29,7 +29,8 @@ class RoutingGuardTests(unittest.TestCase):
             self.assertIn("delta_eV", row)
 
     def test_all_variants_and_connected_rows(self):
-        for variant in ("dense", "global", "local6", "local12", "element", "local_global", "global_frozen", "dense_scaled"):
+        for variant in ("dense", "global", "local6", "local12", "element", "local_global", "global_frozen", "dense_scaled",
+                        "local3", "element_local"):
             match = RUN_RE.match(f"pilot_{variant}_s4_123")
             self.assertEqual(match.group(1), variant)
         selfcheck([dict(variant="local12", expected_additive=False, Delta_meV=1)], [])

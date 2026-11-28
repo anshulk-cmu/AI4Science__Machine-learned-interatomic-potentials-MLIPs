@@ -2,7 +2,7 @@
 # One segment of a long run (docs/launch-checklist.md; the rules are docs/resume-test.md Section 6). slurm/submit_chain.sh
 # chains the segments with afterany. Every segment runs this script with the same settings and the same run folder, and
 # fairchem resumes from the last complete checkpoint because the run id is pinned (+job.timestamp_id).
-# Usage: long_run.sh dense|global|local6|local12|element|local_global|global_frozen|dense_scaled
+# Usage: long_run.sh dense|global|local6|local12|element|local_global|global_frozen|dense_scaled|local3|element_local
 # Required, no default: LONG_STEPS (optimizer steps of the whole run), LONG_SEED, LONG_EVAL_EVERY, LONG_CKPT_EVERY,
 #   LONG_SEGMENT_HOURS (the Slurm time limit of this segment, 1 to 48).
 # Optional: LONG_STOP_MARGIN_SEC (1800: training stops this long before the limit, so this script can still write its markers),
@@ -28,9 +28,9 @@ set -uo pipefail
 VARIANT=${1:-}
 case "$VARIANT" in
     dense_scaled|dense|global|global_frozen) MIN_MIB=31000 ;;
-    local6|element|local_global) MIN_MIB=44000 ;;
+    local6|element|local_global|local3|element_local) MIN_MIB=44000 ;;
     local12) MIN_MIB=79000 ;;
-    *) echo "usage: long_run.sh dense|global|local6|local12|element|local_global|global_frozen|dense_scaled"; exit 2 ;;
+    *) echo "usage: long_run.sh dense|global|local6|local12|element|local_global|global_frozen|dense_scaled|local3|element_local"; exit 2 ;;
 esac
 RANKS=${LONG_RANKS:-1}
 if [ "$RANKS" = 2 ]; then

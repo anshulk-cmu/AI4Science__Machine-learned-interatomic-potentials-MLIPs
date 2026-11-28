@@ -14,7 +14,7 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN_RE = re.compile(r"^(?:pilot|final|long)_(dense_scaled|global_frozen|local_global|local12|local6|element|dense|global)_s(\d+)_(\d+)$")
+RUN_RE = re.compile(r"^(?:pilot|final|long)_(dense_scaled|global_frozen|local_global|element_local|local12|local6|local3|element|dense|global)_s(\d+)_(\d+)$")
 FLOOR_MEV = 1e-3                                     # local models must stay below this when both graphs disconnect
 TRAIN_WINDOW = 500                                   # train loss is the mean of the last 500 logged steps
 

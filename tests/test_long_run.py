@@ -20,6 +20,7 @@ from training.checkpoints import discover  # noqa: E402
 
 BASH = shutil.which("bash")
 VARIANTS = ("dense", "global", "local6", "local12", "element", "local_global", "global_frozen", "dense_scaled")
+NEW_VARIANTS = ("local3", "element_local")      # long runs only: no pilot or Wave 1 job
 GPU_MIB = {"v100-32": 32768, "l40s-48": 46068, "h100-80": 81559}      # nvidia-smi memory.total on Bridges-2 (pilot summaries)
 # smallest nvidia-smi memory.total in each Babel feature class (L40S and H100 measured on Bridges-2, the others product sizes)
 FEATURE_MIB = {"VRAM_40GB": 40960, "VRAM_48GB": 46068, "VRAM_80GB": 81559, "VRAM_96GB": 97887, "VRAM_141GB": 143771}
@@ -385,7 +386,7 @@ class SubmitChainTests(ShellCase):
         self.assertEqual(self.sbatch_calls(), [])
 
     def test_chain_uses_afterany_and_the_variant_gpu(self):
-        for variant in VARIANTS:
+        for variant in VARIANTS + NEW_VARIANTS:
             with self.subTest(variant=variant):
                 self.calls.unlink(missing_ok=True)
                 r = self.submit(variant)
@@ -396,7 +397,8 @@ class SubmitChainTests(ShellCase):
                 self.assertNotIn("--dependency", calls[0])
                 self.assertIn(f"--dependency=afterany:{ids[0]}", calls[1])
                 self.assertIn(f"--dependency=afterany:{ids[1]}", calls[2])
-                feat = {"element": FEAT_80, "local12": FEAT_80, "local6": FEAT_48, "local_global": FEAT_48}.get(variant, FEAT_40)
+                feat = {"element": FEAT_80, "local12": FEAT_80, "local6": FEAT_48, "local_global": FEAT_48, "local3": FEAT_48,
+                        "element_local": FEAT_48}.get(variant, FEAT_40)
                 for c in calls:
                     self.assertIn(BABEL.format(ranks=1, feat=feat, name=f"long_{variant}_s1_300000", shared=posix(self.tmp / "shared")), c)
                     for setting in (f"LONG_VARIANT={variant}", "LONG_STEPS=300000", "LONG_SEED=1", "LONG_EVAL_EVERY=10000",
@@ -533,7 +535,7 @@ class TwoRankLongRunTests(LongRunTests.__base__):
                 self.assertIn("too small for local12 (need at least 79000 MiB)", (self.folder("local12") / "FAILED").read_text(encoding="utf-8"))
                 self.assertNotIn("-m training.run", self.calls_text())
                 shutil.rmtree(self.runs)
-        for variant in ("local6", "element", "local_global"):
+        for variant in ("local6", "element", "local_global") + NEW_VARIANTS:
             with self.subTest(variant=variant):
                 r = self.segment(642, variant=variant, STUB_TRAIN="finish", STUB_GPU_MIB=GPU_MIB["v100-32"])
                 self.assertEqual(r.returncode, 1)
@@ -550,7 +552,7 @@ class TwoRankSubmitTests(SubmitChainTests.__base__):
     submit, sbatch_calls = SubmitChainTests.submit, SubmitChainTests.sbatch_calls
 
     def test_two_gpus_of_one_node_with_48_gb_or_more(self):
-        for variant in ("local12", "local_global", "local6", "element"):
+        for variant in ("local12", "local_global", "local6", "element") + NEW_VARIANTS:
             with self.subTest(variant=variant):
                 self.calls.unlink(missing_ok=True)
                 r = self.submit(variant, LONG_RANKS=2)
@@ -635,8 +637,9 @@ class LaunchFileTests(unittest.TestCase):
             self.assertIn("\numask 002", (ROOT / "slurm" / script).read_text(encoding="utf-8"), script)
 
     def test_gpu_guards_agree_between_pilot_and_long_runs(self):
-        self.assertEqual(min_mib("pilot.sh"), min_mib("long_run.sh"))
-        self.assertEqual(set(min_mib("long_run.sh")), set(VARIANTS))
+        self.assertEqual(min_mib("pilot.sh"), {k: v for k, v in min_mib("long_run.sh").items() if k in VARIANTS})
+        self.assertEqual(set(min_mib("long_run.sh")), set(VARIANTS + NEW_VARIANTS))
+        self.assertEqual({min_mib("long_run.sh")[v] for v in NEW_VARIANTS}, {min_mib("long_run.sh")["local6"]})
 
     def test_wave1_job_files(self):
         guards = min_mib("pilot.sh")

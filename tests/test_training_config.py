@@ -39,9 +39,10 @@ PARAMS = {
     "local_global": {"total": 37_654_313, "active": 6_000_425, "bank": 36_179_968,
                      "mole_layers": 24, "router": 19_368},
 }
-# Local-6, Local-12 and the frozen control keep Global's parameters; Scaled Dense keeps Dense's.
+# Local-6, Local-3, Local-12 and the frozen control keep Global's parameters; Scaled Dense keeps Dense's;
+# Element+Local keeps Local+Global's (the own-element embedding takes the place of the structure mean).
 PARAMS.update(local6=PARAMS["global"], local12=PARAMS["global"], global_frozen=PARAMS["global"],
-              dense_scaled=PARAMS["dense"])
+              dense_scaled=PARAMS["dense"], local3=PARAMS["global"], element_local=PARAMS["local_global"])
 
 
 def compose(variant, *overrides):

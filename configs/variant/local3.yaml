@@ -1,0 +1,7 @@
+# Local-6 with a 3 A routing radius; message passing still uses training.cutoff (6 A).
+defaults:
+  - local6
+  - _self_
+
+backbone:
+  routing_radius: 3.0

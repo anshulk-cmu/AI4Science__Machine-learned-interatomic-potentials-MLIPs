@@ -1,4 +1,5 @@
-"""Per-atom routing from joined local and structure-global compositions."""
+"""Per-atom routing from two joined compositions: local and structure-global (Local+Global), or local and the
+atom's own element (Element+Local)."""
 from __future__ import annotations
 
 import torch
@@ -36,3 +37,16 @@ class eSCNMDLocalGlobalMoeBackbone(eSCNMDLocalMoeBackbone):
         counts = torch.bincount(batch, minlength=nsystems).to(embeddings.dtype)
         global_mean = totals / counts[:, None]
         return torch.cat((local, global_mean[batch]), dim=-1)
+
+
+@registry.register_model("escnmd_element_local_moe_backbone")
+class eSCNMDElementLocalMoeBackbone(eSCNMDLocalGlobalMoeBackbone):
+    """Route on [local composition, own element embedding, charge/spin/task context].
+
+    Local+Global with e(Z_i) in place of the structure mean: the same first-layer width and parameter count, but
+    every router input is local, so far fragments stay additive beyond max(cutoff, routing radius).
+    """
+
+    def _composition_features(self, embeddings, batch, neighbors, nsystems):
+        local = eSCNMDLocalMoeBackbone._composition_features(self, embeddings, batch, neighbors, nsystems)
+        return torch.cat((local, embeddings), dim=-1)
